@@ -622,9 +622,6 @@ private fun ChatPageContent(
         pluginList.filter { it.isEnabled }.flatMap { it.manifest.messageActions }
     }
 
-    // WebView 工具条点按钮 → 原生菜单；处理完清空避免重复触发
-    var proxyMenu by remember { mutableStateOf<String?>(null) }
-    val pageScope = rememberCoroutineScope()
     val chatAssistant = setting.getAssistantOf(conversation)
     // 对话兼容模式：整块消息区交给单个 WebView，标题栏与输入栏保持原生
     val frontendCardPreferredNow = remember(setting, conversation) {
