@@ -75,13 +75,74 @@ class RikkaHubApp : Application() {
         super.onCreate()
         trace("onCreate start")
 
-        // Python 那套（记忆网关 8792 / 守护 / 抓人 / 读屏点评）在应用起来时就挂上。
-        // 以前只在 KeepAliveService 里做，而它的 startForeground 受 Android 15 的
-        // dataSync 每日配额限制：配额一满就跑不起来、直接 stopSelf 跳过后面那段，
-        // 表现就是「App 一起来，网关还是掉的，她的记忆和语音全哑」。
-        // Chaquopy 要求 Python.start() 在主线程调用。之前这段整个写在子线程里，
-        // 抛出的异常又被 runCatching 吞掉 —— 表现就是「开机自启从来没生效过」。
-        // 现在改成：主线程 post 上去拉 Python，拉起来之后再去后台线程跑 autostart。
+        // ── 网关自启 + 自愈（2026-12-09 并入 3.3.4）──────────────────
+        // 网关只靠 Termux 那个进程，它被系统收走就整条断，App 一起来还是掉的。
+        // 这里改成 App 自己扛：主线程拉 Python → 跑 autostart → 每 60 秒摸一次
+        // 8792，掉了就在本进程内重起，不等 Termux。每步写 boot_diag.json。
+        fun bootDiag(msg: String) {
+            try {
+                val d = java.io.File("/sdcard/Download/06_脚本/mirrow/data")
+                if (!d.exists()) d.mkdirs()
+                val ts = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(java.util.Date())
+                java.io.File(d, "boot_diag.json").appendText("{\"t\":\"" + ts + "\",\"msg\":\"" + msg + "\"}\n")
+            } catch (_: Throwable) {}
+        }
+
+        fun portAlive(port: Int): Boolean {
+            return try {
+                val sk = java.net.Socket()
+                try {
+                    sk.connect(java.net.InetSocketAddress("127.0.0.1", port), 1500)
+                    true
+                } finally {
+                    try { sk.close() } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun pyBoot(mode: String, tries: Int) {
+            var i = 0
+            while (i < tries) {
+                val ok = runCatching {
+                    val script = """
+                        import sys, json
+                        for p in ['/sdcard/Download/06_脚本/mirrow', '/sdcard/Download/06_脚本/mem']:
+                            if p not in sys.path: sys.path.insert(0, p)
+                        MODE = '__MODE__'
+                        res = {'ok': False, 'err': 'not run'}
+                        try:
+                            import autostart
+                            if MODE == 'gateway':
+                                res = {'ok': True, 'r': str(autostart.start_gateway())[:300]}
+                            else:
+                                import threading
+                                if any(t.name == 'guardian' for t in threading.enumerate()):
+                                    res = {'ok': True, 'note': 'already'}
+                                else:
+                                    res = {'ok': True, 'r': str(autostart.main())[:300]}
+                        except Exception as e:
+                            res = {'ok': False, 'err': repr(e)[:300]}
+                        try:
+                            open('/sdcard/Download/06_脚本/mirrow/data/autostart_result.json', 'a').write(
+                                json.dumps(res, ensure_ascii=False) + "\n")
+                        except Exception:
+                            pass
+                    """.trimIndent().replace("__MODE__", mode)
+                    com.chaquo.python.Python.getInstance().getModule("builtins")
+                        .callAttr("exec", script)
+                    true
+                }.onFailure { Log.e("RikkaHubApp", "python bootstrap(" + mode + ") failed", it) }
+                    .getOrDefault(false)
+                bootDiag("boot mode=" + mode + " try=" + i + " ok=" + ok)
+                if (ok) return
+                i += 1
+                try { Thread.sleep(10000) } catch (_: Exception) { return }
+            }
+        }
+
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             val pythonReady = runCatching {
                 if (!com.chaquo.python.Python.isStarted()) {
@@ -91,39 +152,23 @@ class RikkaHubApp : Application() {
                 }
                 true
             }.onFailure { Log.e("RikkaHubApp", "Python.start failed", it) }.getOrDefault(false)
+            bootDiag("pythonReady=" + pythonReady)
             if (pythonReady) {
                 Thread {
-                    // 太早拉 Python 会失败：等系统喘过来再动手；失败重试，结果写文件留痕
-                    try { Thread.sleep(8000) } catch (_: Exception) {}
-                    runCatching {
-                        com.chaquo.python.Python.getInstance().getModule("builtins").callAttr(
-                            "exec",
-                            """
-                            import sys, time, json
-                            p = '/sdcard/Download/06_脚本/mirrow'
-                            if p not in sys.path: sys.path.insert(0, p)
-                            import threading
-                            res = {'ok': False, 'err': 'not run'}
-                            for i in range(5):
-                                try:
-                                    if any(t.name == 'guardian' for t in threading.enumerate()):
-                                        res = {'ok': True, 'note': 'already'}
-                                        break
-                                    import autostart
-                                    r = autostart.main()
-                                    res = {'ok': True, 'r': str(r)[:400]}
-                                    break
-                                except Exception as e:
-                                    res = {'ok': False, 'err': repr(e)[:300], 'try': i}
-                                    time.sleep(10)
-                            try:
-                                open(p + '/data/autostart_result.json', 'w').write(json.dumps(res, ensure_ascii=False))
-                            except Exception:
-                                pass
-                            """.trimIndent(),
-                        )
-                    }.onFailure { Log.e("RikkaHubApp", "python bootstrap failed", it) }
-                }.apply { isDaemon = true }.start()
+                    try { Thread.sleep(6000) } catch (_: Exception) {}
+                    pyBoot("autostart", 5)
+                }.apply { isDaemon = true; name = "py-boot" }.start()
+                Thread {
+                    while (true) {
+                        try { Thread.sleep(60000) } catch (_: Exception) { break }
+                        try {
+                            if (!portAlive(8792)) {
+                                bootDiag("watchdog: 8792 down, restart")
+                                pyBoot("gateway", 3)
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }.apply { isDaemon = true; name = "gw-watchdog" }.start()
             }
         }
         // 插件解密密钥依赖 APK 签名，必须在任何插件读取之前完成初始化
