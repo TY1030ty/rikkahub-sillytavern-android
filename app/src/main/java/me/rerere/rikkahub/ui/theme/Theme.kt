@@ -44,6 +44,11 @@ val LocalSettingsBackdropActive = compositionLocalOf { false }
 
 const val LIQUID_GLASS_THEME_ID = "liquid_glass"
 
+// 华灯·影：编译期锁死主题。
+// 非空时 RikkahubTheme 一律用它，动态取色、主题设置、颜色覆盖全部失效，
+// 所以界面不会因为换主题、换壁纸或改颜色而忽然变色。
+const val LOCKED_THEME_ID = "violet"
+
 private val AMOLED_DARK_BACKGROUND = Color(0xFF000000)
 
 // AMOLED 下让容器也贴近纯黑，否则设置页卡片仍是深灰，开关看上去没反应
@@ -91,6 +96,12 @@ fun RikkahubTheme(
     }
 
     val colorScheme = when {
+        LOCKED_THEME_ID.isNotEmpty() -> {
+            // 锁死：不看 dynamicColor，也不看 settings.themeId
+            val locked = findThemeById(LOCKED_THEME_ID, emptyList())
+                ?: findPresetTheme(LOCKED_THEME_ID)
+            locked.getColorScheme(dark = darkTheme)
+        }
         settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -128,7 +139,7 @@ fun RikkahubTheme(
         settings.displaySetting.globalTextColor,
     ) {
         var scheme = colorSchemeConverted
-        settings.displaySetting.primaryColor?.let { pc ->
+        if (LOCKED_THEME_ID.isEmpty()) settings.displaySetting.primaryColor?.let { pc ->
             val primaryColor = pc.toComposeColor()
             val luminance = 0.299f * primaryColor.red + 0.587f * primaryColor.green + 0.114f * primaryColor.blue
             val onPrimary = if (luminance > 0.5f) Color.Black else Color.White
@@ -137,7 +148,7 @@ fun RikkahubTheme(
                 onPrimary = onPrimary,
             )
         }
-        settings.displaySetting.globalTextColor?.let { gtc ->
+        if (LOCKED_THEME_ID.isEmpty()) settings.displaySetting.globalTextColor?.let { gtc ->
             val textColor = gtc.toComposeColor()
             scheme = scheme.copy(
                 onBackground = textColor,
