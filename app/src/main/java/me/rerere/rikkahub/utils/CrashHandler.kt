@@ -34,7 +34,9 @@ object CrashHandler {
             val writer = Thread {
                 runCatching { markCrashed(appContext, thread, throwable) }
             }.apply { priority = Thread.MAX_PRIORITY }
-            runCatching { writer.start(); writer.join(5000) }
+            val onMain = thread === Looper.getMainLooper().thread
+            // 主线程崩溃时别再等满 5 秒：会被系统当成 ANR（01:04 那次 ANR 就是这里睡的）
+            runCatching { writer.start(); writer.join(if (onMain) 1200L else 5000L) }
             runCatching {
                 Handler(Looper.getMainLooper()).post {
                     runCatching {
@@ -42,7 +44,8 @@ object CrashHandler {
                     }
                 }
             }
-            runCatching { Thread.sleep(3000) }
+            // 主线程崩了就不睡这 3 秒（睡满 3 秒会被判成 ANR）；子线程还可以等一下日志落盘
+            if (!onMain) runCatching { Thread.sleep(1500) }
             runCatching { defaultHandler?.uncaughtException(thread, throwable) }
         }
     }
