@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -112,6 +114,12 @@ class ChatDrawerVM(
                             }
                         }
                 }
+            }
+            .catch { t ->
+                // Room 连接被关掉 / 库损坏时，异常别顺着 viewModelScope 冒出去把 App 打死
+                // （2026-12-16 01:03 那次就是分页查询撞上 connection is closed，主线程 FATAL）
+                Log.e("ChatDrawerVM", "会话列表分页加载失败，先给空列表", t)
+                emit(PagingData.empty())
             }
             .cachedIn(viewModelScope)
 
